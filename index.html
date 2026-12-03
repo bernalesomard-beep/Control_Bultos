@@ -810,6 +810,23 @@ function fmtStorage(v){
 }
 function escHtml(s){ return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function isFechaCol(h){ return /fecha/i.test(h); }
+// REGISTRO (col. J): momento en que el personal de almacén registra los bultos → se muestra como "REGISTRO ALM"
+const REGISTRO_ALM_LABEL = 'REGISTRO ALM';
+function isRegistroAlmCol(h){ return /^registro$/i.test(String(h).trim()); }
+// El Apps Script devuelve las celdas fecha-hora como ISO (UTC); se muestran en hora de Lima. El texto normal pasa tal cual.
+function fmtRegistroAlm(v){
+  const s=String(v??'').trim();
+  if(!s) return '';
+  if(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(s)){
+    const d=new Date(s);
+    if(!isNaN(d)){
+      const p=new Intl.DateTimeFormat('es-PE',{timeZone:'America/Lima',day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false})
+        .formatToParts(d).reduce((a,x)=>(a[x.type]=x.value,a),{});
+      return `${p.day}/${p.month}/${p.year} ${p.hour==='24'?'00':p.hour}:${p.minute}:${p.second}`;
+    }
+  }
+  return s;
+}
 function isFechaCitaCol(h){ return /fecha.*cita/i.test(h); } // MES/filtros se basan en Fecha Cita
 
 // ─────────────────────────────────────────
@@ -1013,15 +1030,21 @@ function renderHeaders(){
   // Columnas del sheet — saltar ID BULTOS y REGISTRO (su info ya se muestra en STATUS)
   columnHeaders.forEach((h,i)=>{
     if(/id bultos/i.test(h)) return; // ocultar
-    if(/^registro$/i.test(h)) return; // ocultar: duplica la info de STATUS
     if(HIDDEN_PASSTHROUGH_COLS.some(hc=>hc.toUpperCase()===h.toUpperCase())) return; // ocultar: columnas legacy del Sheet
     const isDespachoCol = /^bultos\s*desp/i.test(h) || /^estatus\s*despacho$/i.test(h) || /^registro\s*despacho$/i.test(h) || /^validado\s*por$/i.test(h) || /^registrado\s*por$/i.test(h);
     const th=document.createElement('th');
     th.className='col-header-cell px-4 py-2.5 text-[10px] font-bold uppercase tracking-widest whitespace-nowrap text-white';
     if(isDespachoCol) th.style.background='#16a34a';
-    th.title='Doble clic para editar';
-    th.innerHTML=`<span class="hl">${escHtml(h)}</span>`;
-    th.addEventListener('dblclick',()=>editHeader(th,i));
+    if(isRegistroAlmCol(h)){
+      // REGISTRO (col. J del Sheet): se muestra como "REGISTRO ALM". Solo cambia la etiqueta;
+      // columnHeaders conserva "REGISTRO" (nombre real) para no romper guardado ni búsquedas.
+      th.title='Fecha y hora en que almacén registró los bultos';
+      th.innerHTML=`<span class="hl">${escHtml(REGISTRO_ALM_LABEL)}</span>`;
+    } else {
+      th.title='Doble clic para editar';
+      th.innerHTML=`<span class="hl">${escHtml(h)}</span>`;
+      th.addEventListener('dblclick',()=>editHeader(th,i));
+    }
     tr.appendChild(th);
   });
 
@@ -1633,10 +1656,9 @@ function renderTable(){
     tdM.textContent = iF>=0 ? getMesLabel(row[iF]) : '—';
     tr.appendChild(tdM);
 
-    // Celdas de datos — ocultar ID BULTOS y REGISTRO (duplica STATUS)
+    // Celdas de datos — ocultar ID BULTOS (REGISTRO se muestra como REGISTRO ALM)
     row.forEach((cell,ci)=>{
       if(ci===iId) return; // ocultar columna ID BULTOS
-      if(/^registro$/i.test(columnHeaders[ci])) return; // ocultar columna REGISTRO
       if(HIDDEN_PASSTHROUGH_COLS.some(hc=>hc.toUpperCase()===String(columnHeaders[ci]).toUpperCase())) return; // ocultar columnas legacy
       const headerName = columnHeaders[ci];
       const isBultos          = /^bultos$/i.test(headerName);
@@ -1715,6 +1737,10 @@ function renderTable(){
         // ── VALIDADO POR / REGISTRADO POR: solo lectura, se llenan al guardar BULTOS DESP ──
         td.className='px-4 py-2.5 text-[12px] font-semibold text-on-surface-variant whitespace-nowrap';
         td.textContent=cell||'—';
+      } else if(isRegistroAlmCol(headerName)){
+        // ── REGISTRO ALM: solo lectura (lo registra almacén; no se edita desde aquí) ──
+        td.className='px-4 py-2.5 font-mono text-[11px] text-on-surface-variant whitespace-nowrap';
+        td.textContent=fmtRegistroAlm(cell)||'—';
       } else if(isRegistroDespacho){
         // ── REGISTRO DESPACHO: solo lectura, se autocompleta al cambiar el estatus ──
         td.className='px-4 py-2.5 font-mono text-[11px] text-on-surface-variant whitespace-nowrap';
