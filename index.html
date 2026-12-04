@@ -1695,9 +1695,10 @@ function renderTable(){
             onConfirm: async (validado, registrado)=>{
               const oldV=row[ci], oldVal=row[iVal], oldReg=row[iRegPor];
               row[ci]=v; row[iVal]=validado; row[iRegPor]=registrado;
+              renderTable();                       // respuesta inmediata en pantalla
+              showToast('Guardando…','info');
               const ok = await safeUpsert(row,[ci,iVal,iRegPor]);
-              if(!ok){ row[ci]=oldV; row[iVal]=oldVal; row[iRegPor]=oldReg; }
-              renderTable();
+              if(!ok){ row[ci]=oldV; row[iVal]=oldVal; row[iRegPor]=oldReg; renderTable(); }
               if(ok) showToast('Bultos despachados guardados','success');
             },
             onCancel: ()=>{ inp.value=cell||''; showToast('Sin guardar: faltan VALIDADO POR y REGISTRADO POR','info'); }
@@ -1727,9 +1728,10 @@ function renderTable(){
           row[ci]=v;
           if(iReg>=0) row[iReg]=stamp;
           const changed=iReg>=0?[ci,iReg]:[ci];
+          renderTable();                           // respuesta inmediata en pantalla
+          showToast('Guardando…','info');
           const ok = await safeUpsert(row,changed);
-          if(!ok){ row[ci]=oldV; if(iReg>=0) row[iReg]=oldReg; }
-          renderTable();
+          if(!ok){ row[ci]=oldV; if(iReg>=0) row[iReg]=oldReg; renderTable(); }
           if(ok) showToast(`Estatus despacho → ${v}`,'success');
         });
         td.appendChild(sel);
@@ -1881,7 +1883,9 @@ async function postToSheet(action, data, callback){
   // 1) Intento con respuesta legible (text/plain = "simple request", sin preflight).
   //    Si el Apps Script devuelve {ok:false,error} se detecta el fallo de verdad.
   try{
-    const r = await fetch(url, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:payload });
+    const _ac = new AbortController(); const _to = setTimeout(()=>_ac.abort(), 45000);   // nunca queda colgado
+    let r; try{ r = await fetch(url, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'}, body:payload, signal:_ac.signal }); }
+           finally{ clearTimeout(_to); }
     let j = null;
     try{ j = await r.json(); }catch(_){}
     if(!r.ok) throw new Error('HTTP '+r.status);
@@ -2304,7 +2308,8 @@ async function confirmPin(){
   const val = inp.value.trim().toUpperCase();
   if(!val) return;
   const btn = document.querySelector('#pinOverlay .pin-confirm');
-  if(btn) btn.disabled = true;
+  const _btnTxt = btn ? btn.textContent : '';
+  if(btn){ btn.disabled = true; btn.textContent = 'Validando…'; }
   let valid = false, msg = 'PIN incorrecto. Intente nuevamente.';
   try{
     const r = await fetch(WEBAPP_URL, { method:'POST', headers:{'Content-Type':'text/plain;charset=utf-8'},
@@ -2315,7 +2320,7 @@ async function confirmPin(){
   }catch(e){
     msg = 'No se pudo validar el PIN con el servidor. Revisa la conexión.';
   }
-  if(btn) btn.disabled = false;
+  if(btn){ btn.disabled = false; btn.textContent = _btnTxt; }
   if(valid){
     editPin = val;
     const cb = pinCallback;
@@ -3253,47 +3258,27 @@ document.addEventListener('keydown',e=>{ if(e.key==='Escape' && despModalOpen) c
 // ─────────────────────────────────────────
 async function safeUpsert(row, changedCols, keyRow){
   keyRow = keyRow || row;
-  const iId  = columnHeaders.findIndex(h=>/id bultos/i.test(h));
-  const iBp  = columnHeaders.findIndex(h=>/^bpcs$/i.test(h));
-  const iDoc = columnHeaders.findIndex(h=>/^documento$/i.test(h));
-  try{
-    const controller=new AbortController();
-    const to=setTimeout(()=>controller.abort(),15000);
-    let resp;
-    try{ resp=await fetch(WEBAPP_URL+'?action=json&t='+Date.now(),{cache:'no-store',signal:controller.signal}); }
-    finally{ clearTimeout(to); }
-    if(!resp.ok) throw new Error('HTTP '+resp.status);
-    const json=await resp.json();
-    if(!json.ok) throw new Error(json.error||'WebApp error');
-    const fresh=(json.data||[]).map(o=>columnHeaders.map(h=>String(o[h]??'').trim()));
-
-    let f=-1;
-    const kId=iId>=0?String(keyRow[iId]??'').trim():'';
-    if(iId>=0 && kId!=='' && iBp>=0)
-      f=fresh.findIndex(r=>r[iId]===kId && r[iBp]===String(keyRow[iBp]).trim());
-    if(f<0 && iBp>=0 && iDoc>=0)
-      f=fresh.findIndex(r=>r[iBp]===String(keyRow[iBp]).trim() && r[iDoc]===String(keyRow[iDoc]).trim());
-    if(f<0){
-      showToast('No se encontró la fila en el Sheet. Presiona Actualizar e inténtalo de nuevo.','error');
-      return false;
-    }
-    // Conservar lo más reciente del Sheet en las columnas no modificadas
-    let refreshed=0;
+  // El Apps Script escribe SOLO las columnas de "changed", así que ya no hace falta bajar
+  // todo el Sheet antes de cada guardado (era el principal motivo de la demora).
+  // Si el servidor devuelve la fila actual (row_values), se conservan los datos más recientes en las demás columnas.
+  let resp = null;
+  const sent = await postToSheet('upsertRow',
+    { row:[...row], key:[...keyRow], changed: changedCols.map(i=>columnHeaders[i]) },
+    (ok,j)=>{ resp=j; });
+  if(!sent) return false;
+  const _rv = resp ? (Array.isArray(resp.row_values) ? resp.row_values : (resp.result && resp.result.row_values)) : null;
+  const fresh = Array.isArray(_rv) ? _rv : null;
+  if(fresh && fresh.length>=columnHeaders.length){
+    const iId = columnHeaders.findIndex(h=>/id bultos/i.test(h));
+    let refreshed = 0;
     columnHeaders.forEach((h,i)=>{
-      if(changedCols.includes(i)) return;
-      const fv=fresh[f][i];
-      if(i===iId && fv==='') return;          // no borrar el correlativo local
+      if(changedCols.includes(i) || i===iId) return;
+      const fv = String(fresh[i]??'').trim();
       if(String(row[i]??'')!==fv){ row[i]=fv; refreshed++; }
     });
-    const sent = await postToSheet('upsertRow',{ row:[...row], changed: changedCols.map(i=>columnHeaders[i]) });
-    if(!sent) return false;
-    if(refreshed) showToast('Guardado. Se detectaron datos más recientes en el Sheet y se conservaron.','info');
-    return true;
-  }catch(e){
-    const msg=(e&&e.name==='AbortError')?'Tiempo de espera agotado':e.message;
-    showToast('NO se guardó: '+msg+'. Intenta de nuevo.','error');
-    return false;
+    if(refreshed){ renderTable(); showToast('Guardado. Se detectaron datos más recientes en el Sheet y se conservaron.','info'); }
   }
+  return true;
 }
 </script>
 </body>
